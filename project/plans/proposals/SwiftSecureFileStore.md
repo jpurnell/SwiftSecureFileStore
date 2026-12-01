@@ -1,6 +1,6 @@
 # Design Proposal: SwiftSecureFileStore
 
-**Status:** PROPOSED 2026-12-01, revised the same day after the owner's review (section 2 gains a fourth implementation, FleetWatch's `StateFiles`; section 4 promotes `read(_:)`, the async wrapper, and the `onTempFileCreated` test seam out of Future Directions; section 11's two newest cases are redesigned to prove a deterministic outcome rather than the absence of a race). Written jointly across two sessions (SwiftMCPServer_7_0_0_Migration and SwiftAccessKit); SwiftAccessKit has not yet reviewed this revision (busy on hub deploys) — the owner has asked to wait for that review before Phase A begins, not just the owner's own sign-off. Nothing in this package is built yet, and **no existing consumer is migrated by this proposal** — see section 3.
+**Status:** PROPOSED 2026-12-01, revised twice the same day. First revision, after the owner's own review: section 2 gained a fourth implementation (FleetWatch's `StateFiles`); section 4 promoted `read(_:)`, an async wrapper, and a public test hook out of Future Directions. Second revision, after SwiftAccessKit's review of that draft (nine numbered findings; see their review, incorporated throughout): the public test hook from the first revision is **withdrawn** — it didn't prove what it claimed and was a real production-safety concern on its own — and replaced with `@testable import` against internal helpers; the FleetWatch "live race" framing from the first revision is **corrected** (it isn't one — two files, each one writer; the real gaps are narrower); temp-name collisions, lock blocking/cancellation/timeout, and a directory-sync-after-rename durability guarantee are added, none of which were in either earlier draft. Phase A's scope (build and prove, migrate nothing) is unchanged by either revision. Nothing in this package is built yet, and **no existing consumer is migrated by this proposal** — see section 3.
 
 **Objective:** One package for the low-level file mechanics that `SecureIdentityFiles` (SwiftIdentity), `FileSupport`/`FileLock` (SwiftAccessKit), `APIKeyStore`'s private file handling (SwiftMCPServer), and `StateFiles` (FleetWatch) each currently reimplement independently: a cross-process exclusive lock, an atomic whole-file replace, and strict ownership/permission checks on read. Build it in isolation, prove it against fixtures that mimic every consumer's real shape, and leave the actual migration of any consumer as a separate, later, deliberately-sequenced step.
 
@@ -20,12 +20,16 @@
 | Temp file naming | Hidden dotfile, pid + nanotime suffix | Visible, random UUID suffix | Opaque (inside Foundation) | Opaque (inside Foundation) |
 | Symlink safety at the *temporary* path | Yes (`O_EXCL`/`O_NOFOLLOW` refuse a planted link) | No | Unknown — not this package's code to audit | Unknown |
 | Symlink safety at the *target* path | Yes — `replace` overwrites the link itself, never follows it through to what it points to (tested: `replaceDoesNotFollow`) | Not tested | Not tested | Not tested |
-| 0600 guaranteed from the moment the file exists | Yes — the mode is passed to `open(2)` itself, so there is no window | Yes — `createFile` is given the attribute at creation | **No** — a real window between the atomic write landing and the subsequent `chmod` | **No** — same gap |
-| Cross-process lock | Not in this file (SwiftIdentity locks elsewhere, outside the file-mechanics layer) | Dedicated `flock()` on a `.lock` sibling file | Dedicated `flock()` on a sibling lock file that explicitly also covers a usage-tracking sidecar | **None at all** — despite the file being explicitly documented as shared by two real processes (the window app writes the ticket, the agent writes the state; its own doc comment says so) |
+| 0600 guaranteed from the moment the file exists | Yes — the mode is passed to `open(2)` itself, verified by reading the call; enforced by code review plus a static check that the source never calls `chmod`/`setAttributes` after creation, not by a runtime test (section 11 explains why not) | **Assumed, not independently verified** — `createFile(attributes:)` is passed the mode, but whether Foundation applies it atomically at creation on both Darwin and Linux was not traced into Foundation's own source; do not read the "Yes" the first draft of this table gave it as confirmed | **No** — a real window between the atomic write landing and the subsequent `chmod` | **No** — same gap |
+| Cross-process lock | Not in this file (SwiftIdentity locks elsewhere, outside the file-mechanics layer) | Dedicated `flock()` on a `.lock` sibling file | Dedicated `flock()` on a sibling lock file that explicitly also covers a usage-tracking sidecar | **None** — but see the correction below: this is not the lost-update race the first draft of this table called it |
 | Read-side ownership/permission checks | Yes — `requireFile`/`requireDirectory` refuse group/other-accessible paths and wrong ownership before any read | None found at this layer | None found at this layer | None found at this layer |
 | Unreadable-file handling | `unreadable` failure, path named, contents never are | `StoreError.unreadable`; a damaged file is refused, never treated as empty (tested: `unreadable`, `.oneBadEntry`) | Not independently verified here | A decode failure throws `.io(...)` (not silently treated as absent), but a *missing* file and an *unreadable* one are not distinguished the way the other three distinguish them |
 
-This is not cosmetic duplication, and the fourth implementation is the clearest evidence of that: `StateFiles` has no lock at all for a file its own author's comment says two processes share, which is a real, currently-live race, not a theoretical one. `APIKeyStore` and `StateFiles` both have the write-then-chmod ordering gap; only `SecureIdentityFiles` checks ownership and permission bits on the read path rather than only on write. Fixing any one of these findings today would still leave the others with the same class of bug, found independently, if ever — and a fifth consumer writing a fifth implementation remains exactly as likely as a fourth one did.
+**Correction, after SwiftAccessKit's review: FleetWatch's lock gap is real but was overstated as a "live race" in the first draft of this proposal.** Rereading `StateFiles` on the specific point: `ticketURL` is written only by the window app, `stateURL` only by the reporter agent — two different files, each with exactly one writer. A single writer plus an atomic replace has no lost-update race to begin with, with or without a lock; a reader of either file never sees a half-written one either way, since both go through `Data.write(options:.atomic)`. So the missing `flock()` is not today protecting against a concurrent-write collision that doesn't exist in this code. The two findings that *do* hold for `StateFiles`, unchanged from the first draft: the write-then-chmod window (same gap as `APIKeyStore`), and not distinguishing a missing file from an unreadable one the way the other three do. Section 3's migration order and section 16's open question are corrected accordingly.
+
+**Out of scope, stated rather than left implicit:** append-only files — the kit's hash-chained audit log, and any snapshot file written by appending rather than by whole-file replacement — are a structurally different class this package does not address. A whole-file atomic replace and an append that must never corrupt a chain under concurrent writers are different problems with different correct answers (the latter typically wants its own serialization discipline, not `rename(2)`). If an append-only store later wants the same ownership/permission checks this package provides for `requireFile`/`requireDirectory`, those are reusable as-is; the write path is not.
+
+This is not cosmetic duplication, even with the FleetWatch correction above: `APIKeyStore` and `StateFiles` both independently have the write-then-chmod gap, and `FileSupport`'s own claim to close it is unverified rather than confirmed. Fixing any one of these findings today would still leave the others with the same class of bug, found independently, if ever — and a fifth consumer writing a fifth implementation remains exactly as likely as a fourth one did.
 
 ## 3. Proposed Architecture — and the two-phase plan
 
@@ -56,9 +60,9 @@ SwiftSecureFileStore/
 **Phase B (separate, later, not part of this proposal): migrate one consumer at a time.** Once the releases currently in flight (SwiftIdentity 0.13.0, SwiftAccessKit 0.15.0, SwiftAccessHost 0.4.1, the diagnostics hub 0.10.0) have shipped and been seen working, each existing implementation is replaced by a thin wrapper over this package. The order below is a starting point, not a commitment — the owner has said it can be revisited once Phase A's reference implementation exists and its actual fit against each fixture set is seen:
 
 1. `SecureIdentityFiles` — SwiftIdentity is already a dependency of the kit, so this is the lowest-disruption migration and the most natural base to validate the new package's shape against.
-2. `StateFiles` (FleetWatch) — moved up from "later" to second, not last, because it is the one real, currently-live gap (no lock on a file two processes actually share today), not a latent one. How soon this actually happens is the owner's call; it is sequenced early here only because the risk is real, not because the code is more ready.
-3. `FileMembershipStore` (SwiftAccessKit).
-4. `APIKeyStore`'s internals (SwiftMCPServer) — last, inherited automatically by every one of the six MCP servers once it lands, since they all depend on the same `APIKeyStore` already.
+2. `FileMembershipStore` (SwiftAccessKit).
+3. `APIKeyStore`'s internals (SwiftMCPServer) — inherited automatically by every one of the six MCP servers once it lands, since they all depend on the same `APIKeyStore` already.
+4. `StateFiles` (FleetWatch) — last, not because its gaps don't matter, but because (corrected after review, section 2) its missing lock is not protecting against a race that exists in the current code; its real gaps (the write-then-chmod window, missing-vs-unreadable) are no more urgent than the other three's.
 
 Each migration keeps that package's existing tests passing unchanged, plus a mutation check proving the lock and refuse-on-unreadable behaviors still fail the tests when removed (the same discipline `SwiftIdentity`'s `Harness/Mutation` already applies elsewhere). Phase B is intentionally not scheduled by this proposal; the owner decides when.
 
@@ -66,7 +70,7 @@ Each migration keeps that package's existing tests passing unchanged, plus a mut
 
 ## 4. API Surface
 
-No domain types (no `Membership`, no `APIKey`, no `Role`) — this package knows nothing about who holds what. It is strictly the mechanics layer the comparison in section 2 found duplicated. Three things moved here from Future Directions after the owner's review: a combined `read(_:)` (it closes a real race, not just a convenience — see below), an async-safe wrapper (promoted from "someday" to the primary recommended entry point — see below), and instrumentable hooks for the handful of moments tests need to control deterministically (replacing the earlier, rejected plan to prove two of the conformance cases by racing against real timing; see section 11).
+No domain types (no `Membership`, no `APIKey`, no `Role`) — this package knows nothing about who holds what. It is strictly the mechanics layer the comparison in section 2 found duplicated. Two things moved here from Future Directions after the owner's review: a combined `read(_:)` (it closes a real race, not just a convenience — see below) and an async-safe wrapper (promoted from "someday" to the primary recommended entry point — see below). A third thing, a public test hook, was proposed and then **withdrawn** after SwiftAccessKit's review found it didn't actually prove what it claimed and raised a real production-safety concern about shipping it at all — see "On testing the untestable-looking cases" below, which replaces it.
 
 ```swift
 // Proposed API — synchronous primitive
@@ -88,7 +92,7 @@ public enum FileStoreError: Error, Equatable, Sendable {
     case notOwned(String)         // belongs to another user
     case permissive(String)       // enterable or readable by group or other
     case alreadyExists(String)    // directory creation only
-    case lockUnavailable(String)  // the advisory lock could not be acquired
+    case lockUnavailable(String)  // the advisory lock could not be acquired, or timed out — see FileStoreLock below
     case writeFailed(String)      // the atomic replace did not complete; the old file is untouched
 }
 
@@ -108,32 +112,42 @@ public enum SecureFileStore {
     /// Creates a directory only the owner can enter, whatever the umask says.
     public static func makeDirectory(_ path: String) throws(FileStoreError)
 
-    /// Opens, checks, and reads a file as one operation: ownership, permission bits, and
-    /// "not a symlink" are checked against the **same open file descriptor** this then reads
-    /// (`fstat(fd)`, not a separate `lstat(path)` followed by a second `open`). This is the
-    /// reason `read(_:)` exists as its own function rather than leaving every caller to write
-    /// `requireFile` followed by its own read: that two-call sequence has a real gap between
-    /// the check and the use — a file can be swapped (for a symlink, or for one owned by
-    /// someone else) in the moment between them. Checking the descriptor that is then read
-    /// closes that gap; checking the path and opening it separately cannot.
+    /// Opens with `O_NOFOLLOW`, checks, and reads a file as one operation: ownership and
+    /// permission bits are checked against the **same open file descriptor** this then reads
+    /// (`fstat(fd)`, not a separate `lstat(path)` followed by a second `open`), and `O_NOFOLLOW`
+    /// on the `open` itself — not a check made afterward — is what refuses a symlink at this
+    /// path rather than silently opening what it points to. This is why `read(_:)` exists as its
+    /// own function rather than leaving every caller to write `requireFile` followed by its own
+    /// read: that two-call sequence has a real gap between the check and the use — a file can be
+    /// swapped (for a symlink, or for one owned by someone else) in the moment between them.
+    /// Checking the descriptor that is then read closes that gap.
+    ///
+    /// **What this does not close, stated rather than implied:** only the final path component
+    /// is protected this way. A parent directory swapped out from under a caller between calls
+    /// is not detected by this function (the same limitation every one of the four existing
+    /// implementations already has via `lstat`/`stat` on a path, not a descriptor chain) — this
+    /// closes the gap `requireFile`-then-read has that the others don't, not every gap a fully
+    /// hardened implementation would need to close.
     public static func read(_ path: String) throws(FileStoreError) -> Data
 
-    /// Writes `data` as a whole, symlink-safe at both the temporary path and the target, 0600
-    /// from the moment the file exists (no window at a looser mode), replacing the link at a
-    /// target rather than what it points to.
+    /// Writes `data` as a whole: to a new file only the owner can open, created with mode 0600
+    /// passed to `open(2)` itself (never applied afterward), flushed, synced, and renamed over
+    /// the target — and, closing a gap neither existing `fsync`-then-`rename` implementation
+    /// closes today, the **containing directory is synced after the rename**, so the rename
+    /// itself survives a crash rather than only the data inside the file it names. Symlink-safe
+    /// at both the temporary path (`O_EXCL | O_NOFOLLOW`: a planted file or link at that exact
+    /// name is refused, not raced against) and the target (the link itself is replaced, never
+    /// followed through to what it points to).
     ///
-    /// - Parameter onTempFileCreated: Called once the temporary file exists and has been
-    ///   written, before the `rename` that makes it live. A test uses this to deterministically
-    ///   observe that exact moment (what the file's mode is, what else is at the temp path) or,
-    ///   by throwing, to deterministically simulate the write being interrupted before `rename` —
-    ///   `replace` catches a throw here, cleans up the temporary file exactly as it would for its
-    ///   own I/O failures, and reports `.writeFailed` without ever calling `rename`, leaving the
-    ///   original file exactly as it was (section 11). Production callers never pass one. Absent
-    ///   by default and adds no behavior when absent — this is a test seam, not a policy hook.
-    public static func replace(
-        _ path: String, with data: Data,
-        onTempFileCreated: ((_ tempPath: String) throws -> Void)? = nil
-    ) throws(FileStoreError)
+    /// **Temp-name collisions, specified because a review found the first draft's naming
+    /// (pid + nanotime alone) collision-prone once an async wrapper makes two offloaded calls to
+    /// the same target from one process plausible:** the suffix is pid + an in-process atomic
+    /// counter + nanotime. On the `EEXIST` `open` would still (rarely) return for two calls whose
+    /// counter values somehow coincide across processes, `replace` retries with a freshly drawn
+    /// suffix up to five times before reporting `.writeFailed` — a caller never sees a spurious
+    /// failure from an internal naming collision in the retry budget's range, and the five-retry
+    /// ceiling is itself part of what section 11 tests directly (by exhausting it on purpose).
+    public static func replace(_ path: String, with data: Data) throws(FileStoreError)
 }
 
 /// A cross-process exclusive lock held for the length of a change, covering the data file and
@@ -141,11 +155,34 @@ public enum SecureFileStore {
 /// `replace(_:with:)` never takes one implicitly — a caller that does not need cross-process
 /// exclusivity (the keyusage sidecar's own coalesced, best-effort writer, per `KeyUsageTests`)
 /// is never forced to pay for a lock it did not ask for.
+///
+/// **Blocking, cancellation, and reentrancy — specified because the first draft of this
+/// proposal left them unstated, which a review correctly flagged:**
+/// - `init(path:)` blocks until the lock is acquired, matching the `flock`-based implementations
+///   this package has actually read (`FileLock`, `APIKeyStore.acquireLock()`) — this is not a new
+///   blocking behavior for either of those, only the first time it is written down. SwiftIdentity's
+///   own lock lives outside `SecureIdentityFiles` (section 2) and was not read closely enough here
+///   to claim it blocks the same way; this package's behavior is specified on its own terms, not
+///   assumed to match a mechanism this proposal didn't verify.
+/// - `init(path:timeout:)` is the bounded-wait alternative this package adds that none of the
+///   four existing implementations has: throws `.lockUnavailable` if the lock is not acquired
+///   within `timeout`, rather than hanging indefinitely behind a stuck holder.
+/// - **`flock(2)`'s blocking wait cannot be cancelled by Swift task cancellation.** A task that
+///   cancels while blocked in `init(path:)` does not observe the cancellation until the lock is
+///   acquired or the process is killed. Callers that need cancellation should use
+///   `init(path:timeout:)` with a bound they are willing to wait past, not the unbounded form,
+///   from any context where cancellation matters.
+/// - **Not reentrant.** Acquiring a lock on a path already locked by the same task deadlocks —
+///   again, matching existing behavior rather than introducing new risk, but worth stating
+///   explicitly now that one package has more callers than any of the four did individually.
 public struct FileStoreLock {
     public init(path: String) throws(FileStoreError)
+    public init(path: String, timeout: Duration) throws(FileStoreError)
     public func release()
 }
 ```
+
+**On testing the untestable-looking cases, after the public hook was withdrawn:** the first draft of this proposal added a public `onTempFileCreated` closure parameter to `replace` so tests could observe the moment before `rename` and simulate an interrupted write. SwiftAccessKit's review found two problems with it: the hook fired *after* the temp file was already written, so a buggy implementation that applied the 0600 mode late (exactly the bug this package exists to rule out) could still pass a test built on it; and shipping a public hook capable of making production `replace` skip its own `rename` is a real misuse risk in exchange for a test convenience. Both are better addressed the way every existing test file in this portfolio already addresses the equivalent problem: `@testable import SwiftSecureFileStore` and call the package's own `internal` helpers directly. The internal temp-file-creation step (before `fsync`/`rename`) and the internal suffix generator become `internal`, not `public`, reachable by the test target exactly as `SecureIdentityFilesTests` already reaches `SecureIdentityFiles`'s internals — and because they are the *real* internal implementation, not a stand-in reached through a hook, a test against them proves the actual mode-at-creation and the actual collision behavior, not an approximation of either. No public surface is added for this; section 11 describes the resulting tests directly.
 
 ```swift
 // Proposed API — async-safe wrapper, the primary way an actor-isolated caller should use this package
@@ -189,9 +226,9 @@ N/A — this is an internal infrastructure package with no public-facing tool su
 ## 6. Constraints & Compliance
 
 **Concurrency:** `SecureFileStore` is a namespace of static functions over `Sendable` value types; `FileStoreLock` holds a raw file descriptor and is not `Sendable` by default (a lock is inherently tied to the thread/task that acquired it until released). `SecureFileStoreAsync` and `FileStoreLockAsync` (section 4) are the primary recommended entry point for any actor-isolated caller — which, per that section's reasoning, is most of them — and exist specifically so an `await` into this package never blocks the caller's own isolated executor on `flock`/`fsync`.
-**Determinism:** No randomness except the temporary-file suffix (pid + nanotime, following `SecureIdentityFiles`'s precedent, which is sufficient for uniqueness, not for anything security-sensitive).
+**Determinism:** No randomness except the temporary-file suffix (pid + an atomic counter + nanotime, not nanotime alone — see section 4's `replace`, revised after a review found the first draft's naming collision-prone under concurrent offloaded calls — which is sufficient for uniqueness, not for anything security-sensitive).
 **Safety:** No force unwraps. Typed throws (`throws(FileStoreError)`) throughout, matching `SecureIdentityFiles`'s existing convention and this portfolio's general move toward typed throws.
-**Linux:** Every function must work identically on Linux (Starscream, Swift 6.4.3) and macOS — `rename(2)`, `open(2)`, `flock(2)`, `lstat`/`stat` are POSIX and already used by at least one of the three existing implementations on both platforms; `#if canImport(Darwin) / Glibc` follows the existing pattern in all three.
+**Linux:** Every function must work identically on Linux (Starscream, Swift 6.4.3) and macOS — `rename(2)`, `open(2)`, `flock(2)`, `lstat`/`stat` are POSIX and already used by at least one of the four existing implementations on both platforms; `#if canImport(Darwin) / Glibc` follows the existing pattern in each.
 **MCP Ready:** N/A per section 5.
 
 ## 7. Source & API Compatibility
@@ -216,7 +253,7 @@ N/A — this is file I/O, not compute.
 ## 10. Dependencies
 
 **Internal Dependencies:** None — this is the lowest layer; nothing in the portfolio is beneath it.
-**External Dependencies:** None (Foundation and the platform's own `Darwin`/`Glibc` only, matching all three existing implementations).
+**External Dependencies:** None (Foundation and the platform's own `Darwin`/`Glibc` only, matching all four existing implementations).
 
 ## 11. Test Strategy
 
@@ -234,23 +271,25 @@ N/A — this is file I/O, not compute.
 - `makeDirectory` yields 0700 regardless of the process umask, and refuses a path that already exists (`SecureIdentityFilesTests.makeDirectory`).
 - A relative path, or one that climbs with `..`, is refused before touching the filesystem (`SecureIdentityFilesTests.unsafePaths`).
 - `stamp(of:)` changes when the file is replaced and is `nil` when nothing is there (`SecureIdentityFilesTests.stamps`).
-- A write interrupted between the temporary file landing and the `rename` leaves the original file untouched — deterministic via the same `onTempFileCreated` hook: the hook throws, `replace` propagates that as `.writeFailed` without ever calling `rename`, and the test asserts the target file's contents are exactly what they were before the call (or, for a target that did not exist yet, that it still does not exist) and that only the now-orphaned temporary file is new. This is a guaranteed code path (the hook's throw is caught and turned into an early return before `rename` is reached), not a race against when a real process happens to die.
-- `read(_:)` refuses a path whose checks fail, exactly as `requireFile` does, and returns the file's bytes when they pass — proving the combined check-then-read is at least as strict as the two-call sequence it replaces (direct test, no existing precedent to cite: this function is new in this package, not ported).
+- `read(_:)` refuses a path whose checks fail, exactly as `requireFile` does, and returns the file's bytes when they pass — proving the combined check-then-read is at least as strict as the two-call sequence it replaces (direct test, no existing precedent to cite: this function is new in this package, not ported). A separate case covers the limitation section 4 now states explicitly: a symlink at the target's *parent directory* (not the final component) is not caught by `read(_:)`, matching the same limitation in all four existing implementations — this test exists to document the boundary, not to claim it is closed.
 - `SecureFileStoreAsync`'s calls never block the calling task's executor for longer than it takes to hand off — proven by running them from inside a custom, single-threaded actor and asserting a second, unrelated task on that same actor continues running concurrently while the first awaits a deliberately slow (artificially delayed) file operation. This is the direct test for the concern section 4 raises about `FileMembershipStore`'s actor blocking on disk I/O today.
 - A caller that never asks for a lock is never given one — `replace`/`read` work standalone, matching `KeyUsageRecorder`'s injectable `writer:` closure precedent (`KeyUsageTests`), which already shows production code in this portfolio that must not be forced to pay for a lock it does not need.
 - Every case above passes on Linux (Starscream, Swift 6.4.3) as well as macOS, not macOS alone.
 
-**The two cases redesigned after the owner's review, now deterministic rather than racing against real timing:**
-- *Symlink at the temporary path.* Originally proposed as "plant a symlink at the expected temp name and hope the test's timing wins the race against the real write" — correctly rejected as proving an absence under one set of timing conditions, not a guarantee. The actual claim is simpler than a race: `open(..., O_EXCL | O_NOFOLLOW, ...)` is specified by POSIX to fail with `EEXIST` when *anything* is already at that path, symlink or not, before any write is attempted — there is no race to win because the temp path's own uniqueness (pid + nanotime, per section 4) makes a pre-existing collision exceedingly unlikely in real use, and the *mechanism* doesn't depend on timing at all. The deterministic test: pre-create a file at the exact temp-path pattern `replace` would choose (by calling `replace` once to observe the pattern via `onTempFileCreated`, or, more directly, by stubbing the suffix generation under test to a known value), assert the second `replace` call refuses with `.alreadyExists`/`.symbolicLink` rather than silently succeeding through or around it. No timing dependency: the collision is arranged, not raced for.
-- *0600 with no window at creation.* Originally proposed as "poll the file's mode from a second thread during the write and hope to observe a looser mode before it's fixed" — same flaw, proving absence-under-observation rather than a guarantee, and liable to pass for the wrong reason (not polling fast enough) even on a genuinely buggy implementation. The actual claim is that the mode is passed to `open(2)`'s own `mode` argument at creation, not applied afterward — which is a property of the *call made*, not of timing, and is what `onTempFileCreated` (section 4) exists to test directly: the hook fires after the temp file exists and has been written, before `rename`, and the test asserts `stat` on the temp file *at that exact, guaranteed moment* shows 0600 — not "probably didn't observe anything looser," but "the file this test can see, at the one moment this package guarantees it will show it something, is already 0600." This is the test `onTempFileCreated` was added to section 4 to make possible.
+**Cases redesigned or added after SwiftAccessKit's review, using `@testable import` against the package's own internals rather than the withdrawn public hook (section 4):**
+- *0600 at creation.* The withdrawn `onTempFileCreated` hook fired *after* the temp file was written, so it could not actually distinguish "mode passed to `open(2)`" from "file created looser, then `chmod`'d before the hook ran" — exactly the bug this guarantee exists to rule out, and the review caught that the test as designed would pass either way. The internal step that calls `open(2)` (not `public`, reachable from the test target via `@testable import`) is tested directly: call it, `stat` the result immediately in the same call stack, assert 0600, with the process umask deliberately set to `0` (not the default) so the assertion does not depend on — and cannot be accidentally satisfied by — the umask narrowing an otherwise looser mode. This proves the property of the call made, not an observation during a window.
+- *Temp-path collision.* The withdrawn hook also could not arrange a real collision before the real `open` ran, and the test as drafted expected `.alreadyExists`, which section 4 reserves for directory creation — a real inconsistency the review caught. With the internal suffix generator reachable via `@testable import`, a test drives it to a known value, pre-creates a file at that exact computed path, and calls the internal single-attempt write step directly: it refuses with `EEXIST`-mapped-to-`.writeFailed` (not `.alreadyExists`), proving `O_EXCL` does what it claims without timing. A second test exhausts the real `replace`'s five-retry budget (section 4) by pre-creating files at all five suffixes the internal generator would produce in sequence, and asserts `.writeFailed` only after the fifth, proving the retry count is what it claims and the ceiling is real.
+- *Write interrupted before `rename`.* Rather than throwing out of a hook mid-`replace`, the internal "write and fsync the temp file" step and the internal "rename and sync the directory" step are tested as the two separate internal calls they are (`@testable import` again): call the first alone, assert the temp file exists with the right content and mode, then assert — without ever calling the second — that the *target* path is untouched (or still absent) and only the orphaned temp file is new. This is the actual code structure, not a simulation of it.
+- *Directory sync after rename.* Fsync's effect is not observable without an actual crash, so this is not tested by assertion the way the cases above are — it is enforced by code review (the single `replace` implementation has one code path, and the directory-sync call is unconditional on it, not behind a flag that could be silently skipped) and recorded here as a review-enforced guarantee rather than a tested one, the same honest distinction section 2 now draws for `0600`-by-review versus `0600`-by-mode-argument.
+- *Lock timeout and cancellation.* `FileStoreLock.init(path:timeout:)` throws `.lockUnavailable` within the specified bound when another `FileStoreLock` already holds the path — tested by holding the lock from one task and asserting the second call's wall-clock duration is close to, not far past, the timeout. A second test documents (via a long `init(path:)` call against a held lock, run with a strict overall test timeout rather than an in-API one) that the *unbounded* initializer is not cancelled by task cancellation while blocked in `flock(2)` — an assertion that the limitation is real and present, not a claim that this package works around it, matching section 4's documented warning.
 
 **Fixture sets**, each a small, realistic stand-in for one consumer's actual on-disk shape (not copied from their tests — built fresh, to their documented format):
 - **Identity-shaped**: a `verifiers`-style flat file, exercising `requireFile`/`requireDirectory` and `replace` the way `SecureIdentityFiles` is used today.
 - **Membership-shaped**: a `{"version": 1, "memberships": [...]}` JSON file with an advisory lock sibling, exercising `FileStoreLock` + `replace` together the way `FileMembershipStore.mutate` does.
 - **API-key-shaped**: a `{"keys": [...]}` JSON file plus a separate usage sidecar, exercising the "one lock covers two files" pattern `APIKeyStore.acquireLock()` already documents.
-- **State-file-shaped**: a pair of small JSON files (a ticket and a state file) written by two independent callers with no shared lock today, exercising `FileStoreLock` + `replace`/`read` together under genuine two-writer contention — the fixture that specifically proves the gap `StateFiles` has today (section 2) is closed by this package.
+- **State-file-shaped**: two small, independent JSON files (a ticket and a state file), each written by exactly one caller — corrected from the first draft's "genuine two-writer contention," which overstated what `StateFiles` actually does (section 2). This fixture exercises `replace`/`read` on two single-writer files, proving the write-then-chmod and missing-vs-unreadable fixes apply to `StateFiles`'s actual shape; it does not exercise `FileStoreLock` contention, because `StateFiles` has none to migrate onto a lock in the first place.
 
-**Determinism:** All file content in tests is fixed, not randomly generated; the only randomness in the package itself (the temp-file suffix) is never asserted on by value, only by uniqueness and absence after a successful or failed operation. Every case that section 2's comparison flagged as genuinely new (not ported from an existing test) is designed, per the redesign above, to assert a guaranteed property of a specific call or a specific, deliberately-arranged state — never to observe the absence of a race under one set of timing conditions.
+**Determinism:** All file content in tests is fixed, not randomly generated; the temp-file suffix is driven to a known value in the tests above that need one (via `@testable import` to the internal generator), never asserted on by value elsewhere, only by uniqueness and absence after a successful or failed operation. Every case that section 2's comparison flagged as genuinely new (not ported from an existing test) now asserts a guaranteed property of a specific internal call or a specific, deliberately-arranged state — never the absence of a race under one set of timing conditions — except the one case (directory sync) that is honestly stated as review-enforced rather than tested, because no assertion in a unit test can observe it.
 
 ## 12. Architecture Decision Review
 
@@ -284,7 +323,7 @@ N/A — this is file I/O, not compute.
 
 **Alternative 3: A protocol instead of a static-function namespace (`SecureFileStoreProtocol`, with a default/file-backed implementation and room for, e.g., a future in-memory or mocked implementation).**
 - Advantage: A consumer could inject a fake for its own unit tests, the way `MembershipStore` already lets `FileMembershipStore` be swapped for a test double; and a protocol is the conventional Swift answer to "how do I make this testable."
-- Disadvantage: There is exactly one correct implementation of "atomically replace a file safely" per platform — a protocol earns its keep when more than one legitimate implementation needs to exist, and nothing here has a second one. The actual filesystem behavior under test (symlinks, permissions, `flock` across real processes) is precisely what a fake would not exercise, so a protocol's usual testability win does not apply to this layer. The narrower, real testability gap — a handful of specific moments (mid-replace, lock contention) that are hard to trigger deterministically against the real filesystem — is served by the `onTempFileCreated` hook (section 4) and the async-wrapper's own test seam, not by swapping the whole implementation.
+- Disadvantage: There is exactly one correct implementation of "atomically replace a file safely" per platform — a protocol earns its keep when more than one legitimate implementation needs to exist, and nothing here has a second one. The actual filesystem behavior under test (symlinks, permissions, `flock` across real processes) is precisely what a fake would not exercise, so a protocol's usual testability win does not apply to this layer. The narrower, real testability gap — a handful of specific moments (mode at creation, temp-path collisions, the write/rename boundary) that are hard to trigger deterministically against the real filesystem — turned out to need no new public surface at all once reviewed: `@testable import` against the package's own internals (section 4, section 11) reaches them directly, the same way every existing test file in this portfolio already reaches its own package's internals.
 - Why rejected, not deferred: unlike the earlier draft of this proposal, this is not "a smaller shape for now, revisit later" — the reasoning (there is no second legitimate implementation to swap to) does not change with more information the way the migration order might. If a future consumer genuinely needs a different backend (not a fake — an actually different implementation, e.g. something backed by a different OS primitive), that would be new information this reasoning does not anticipate, and the protocol question would be worth reopening then.
 
 ## 15. Future Directions
@@ -296,20 +335,22 @@ N/A — this is file I/O, not compute.
 ## 16. Open Questions
 
 - ~~Exact package/product name~~ — resolved: `SwiftSecureFileStore` for both the repo and the package, confirmed by the owner.
+- ~~Whether a second reviewer should look at the public test-hook's shape~~ — resolved by removing the hook: the review that was asked for found it didn't prove what it claimed, and the fix (section 4) was to withdraw it rather than narrow it. `@testable import` against internals, matching every existing test file in this portfolio, replaces it.
+- ~~Whether FleetWatch's lock gap is urgent enough for a narrow immediate fix ahead of Phase B~~ — resolved by correction: it is not a live race (section 2), so there is no urgency argument to answer.
 - The exact offload mechanism behind `SecureFileStoreAsync` — a dedicated serial executor, `Task.detached`, or a background `DispatchQueue` bridged with a checked continuation. The wrapper's existence and role as the primary entry point (section 4) is settled; the mechanism underneath it is not.
-- Whether a second reviewer should look at the `onTempFileCreated` hook's shape itself (section 4, section 11) before it's trusted — not because it proves an absence (the redesign in section 11 specifically avoids that), but because it is the one piece of test-support surface in the public API, and the owner's standing concern is exactly this: a test seam added to production code is worth a second look at whether it could be misused or is shaped more generally than the tests that justify it need.
-- Phase B's migration order (section 3: SwiftIdentity → FleetWatch → SwiftAccessKit → SwiftMCPServer) remains explicitly revisitable once Phase A's reference implementation exists and its actual fit against each fixture set is seen — the owner has confirmed this stays open, not committed now.
-- Whether FleetWatch's real, live lock gap (section 2) is urgent enough to warrant a narrow, immediate fix *in FleetWatch itself* (add a plain `flock()`, no new dependency) ahead of Phase B's migration, rather than waiting for this package to exist and be adopted there. This proposal does not resolve that — it is a question about FleetWatch's own risk tolerance in the meantime, independent of whether this package gets built.
+- Phase B's migration order (section 3: SwiftIdentity → SwiftAccessKit → SwiftMCPServer → FleetWatch) remains explicitly revisitable once Phase A's reference implementation exists and its actual fit against each fixture set is seen — the owner has confirmed this stays open, not committed now.
+- Whether the directory-sync-after-rename guarantee (section 4, section 11) being review-enforced rather than tested is acceptable for a package multiple security-relevant stores will eventually depend on, or whether it needs a stronger check (e.g., a Linux-specific test using `strace`/`dtrace` to confirm the `fsync` syscall on the directory descriptor actually happens, rather than trusting code review alone). Raised by the same reviewer who found the two cases that needed redesigning; not yet answered.
+- Whether `FileSupport`'s 0600-at-creation claim (section 2, now marked unverified rather than confirmed) should be independently traced into Foundation's source before Phase B migrates `FileMembershipStore`, given this package's own `replace` does not rely on `FileManager.createFile` and so does not inherit whatever the answer turns out to be — this matters for *characterizing the gap being closed* when `FileMembershipStore` migrates, not for this package's own correctness now.
 
 ## 17. Documentation Strategy
 
 **Documentation Type:** Narrative article required — this changed from the first draft's "API docs only" once section 4 grew to four public types across two files (`SecureFileStore`/`FileStoreLock` and their async counterparts).
 
 **Complexity Threshold Check:**
-- Does it combine 3+ APIs? Yes — `SecureFileStore`, `FileStoreLock`, `SecureFileStoreAsync`, and `FileStoreLockAsync` together, plus the `onTempFileCreated` test seam, which needs its own explanation of what it is for and, as pointedly, what it is *not* for (section 16's open question about its shape).
-- Does explanation require 50+ lines? Yes — the async-wrapper's own rationale (section 4) and the two redesigned deterministic test techniques (section 11) are each already close to that on their own.
-- Does it need theory/background context? Yes — why four implementations existed, what the comparison found, and why a sync primitive plus an async wrapper rather than one or the other, are exactly the kind of context a reader reaching for this package cold needs and a bare function doc comment cannot carry.
+- Does it combine 3+ APIs? Yes — `SecureFileStore`, `FileStoreLock` (with its two initializers and their blocking/cancellation/reentrancy rules), `SecureFileStoreAsync`, and `FileStoreLockAsync` together.
+- Does explanation require 50+ lines? Yes — the async-wrapper's own rationale (section 4), the lock's blocking/cancellation/timeout rules, and the retry-on-collision behavior are each already close to that on their own.
+- Does it need theory/background context? Yes — why four implementations existed, what the comparison found (including the FleetWatch correction, which is itself worth a reader understanding rather than just the final table), and why a sync primitive plus an async wrapper rather than one or the other.
 
-**Article name:** `UsingSecureFileStore.md` (not `SecureFileStore`, to avoid the DocC parser conflict the template warns about with a name matching a Swift symbol). Covers: why this package exists (the four-implementation comparison, condensed); when to reach for the sync primitive vs. the async wrapper; what `onTempFileCreated` is for and the warning that production code must never pass one; and a pointer to Phase B for anyone arriving here already planning to migrate a consumer.
+**Article name:** `UsingSecureFileStore.md` (not `SecureFileStore`, to avoid the DocC parser conflict the template warns about with a name matching a Swift symbol). Covers: why this package exists (the four-implementation comparison, condensed, including what the FleetWatch correction changed); when to reach for the sync primitive vs. the async wrapper; `FileStoreLock`'s blocking, timeout, and non-reentrant rules; and a pointer to Phase B for anyone arriving here already planning to migrate a consumer.
 
 If Phase B's migration surfaces a need for a second, migration-specific article (e.g., "Migrating onto SwiftSecureFileStore," written once and reused by every consumer), that is Phase B's own documentation task, separate from this one.
