@@ -2,6 +2,12 @@
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-02
+
+First tagged release, so Phase B's first consumer (SwiftIdentity) has a version to pin
+against. Everything below shipped in Phase A or immediately after it; nothing here is new
+behavior written for this tag.
+
 ### Changed — platforms extended to iOS 17 and visionOS 1
 
 Phase B's first migration (`SecureIdentityFiles` in SwiftIdentity) ships inside a target
