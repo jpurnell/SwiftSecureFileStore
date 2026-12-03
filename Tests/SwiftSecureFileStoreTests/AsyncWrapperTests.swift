@@ -103,6 +103,36 @@ struct AsyncWrapperTests {
         }
     }
 
+    @Test(
+        "A waiter's poll never starves a holder's own queued I/O: two tasks lock, replace, and release against one file",
+        .timeLimit(.minutes(1))
+    )
+    func contendingHoldersDoNotStarveEachOther() async throws {
+        let dir = try Support.directory()
+        defer { Support.remove(dir) }
+        let lockPath = dir + "/store.lock"
+        let dataPath = dir + "/data"
+
+        @Sendable func lockWriteRelease(_ tag: String) async throws(FileStoreError) {
+            let lock = try await FileStoreLockAsync(path: lockPath, timeout: .seconds(5))
+            try await SecureFileStoreAsync.replace(dataPath, with: Data(tag.utf8))
+            await lock.release()
+        }
+
+        let start = ContinuousClock.now
+        async let first: Void = lockWriteRelease("first")
+        async let second: Void = lockWriteRelease("second")
+        try await first
+        try await second
+        let elapsed = start.duration(to: .now)
+        // Before the fix, a waiter's whole poll loop monopolized the shared queue the holder's
+        // replace needed, so the waiter ran to its full 5-second timeout instead of the
+        // millisecond-scale wait real contention needs. A generous bound well under that timeout
+        // proves the fix, not a guess at the real duration.
+        // TIMING: intentional wall-clock assertion against the regression this test guards.
+        #expect(elapsed < .seconds(2), "contention should resolve in milliseconds, not time out: \(elapsed)")
+    }
+
     @Test("release is safe to call more than once, and does not leave the lock held")
     func lockReleaseIsIdempotent() async throws {
         let dir = try Support.directory()

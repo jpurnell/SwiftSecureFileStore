@@ -2,6 +2,31 @@
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-02
+
+### Fixed — FileStoreLockAsync's waiter could starve the holder it was waiting on
+
+`FileStoreLockAsync.acquire` ran `FileStoreLock.init(path:timeout:)`'s entire poll-and-`Thread.sleep`
+loop as one block on `SecureFileStoreAsync.queue` — the same single serial queue every
+`SecureFileStoreAsync` call runs on, including a lock *holder's* own `replace`/`read`. A waiter's
+whole wait monopolized that queue, so the holder's I/O (which it needed to run before reaching its
+own `release()`) queued behind the waiter and never got the chance to — the waiter then ran to its
+full timeout instead of the millisecond-scale wait real contention needs. With more instances
+contending one file, this compounded into every one of them failing.
+
+Found by SwiftAccessKit migrating `FileMembershipStore` (Phase B item 2): two tasks each locking,
+writing, and releasing against one file, reproduced down to `FileStoreLockAsync(path:timeout:
+.seconds(5))` → `SecureFileStoreAsync.replace` → `release()`, one task failing `lockUnavailable` at
+~5s instead of both finishing in milliseconds.
+
+**Fix:** each queue visit is now exactly one non-blocking syscall (`open`, `flock(..., LOCK_NB)`, or
+`close`); the actual wait moved to `Task.sleep`, which suspends the task without occupying the
+queue, or any thread, at all. New regression test (`contendingHoldersDoNotStarveEachOther`) runs two
+such tasks concurrently and asserts they resolve in well under the timeout; confirmed against the
+pre-fix code that it fails at ~5s there and passes in under 1s with the fix.
+
+No public API change.
+
 ## [0.1.0] - 2026-12-02
 
 First tagged release, so Phase B's first consumer (SwiftIdentity) has a version to pin

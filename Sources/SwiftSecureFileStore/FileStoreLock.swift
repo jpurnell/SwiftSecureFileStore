@@ -37,7 +37,7 @@ public final class FileStoreLock {
     private let descriptor: Int32
     private var released = false
 
-    private static func openLockFile(at path: String) throws(FileStoreError) -> Int32 {
+    static func openLockFile(at path: String) throws(FileStoreError) -> Int32 {
         let fd = open(path, O_CREAT | O_RDWR | O_NOFOLLOW, 0o600)
         guard fd >= 0 else { throw .lockUnavailable(path) }
         var info = stat()
@@ -50,6 +50,20 @@ public final class FileStoreLock {
             throw .notOwned(path)
         }
         return fd
+    }
+
+    /// A single non-blocking attempt — `LOCK_NB` makes this return immediately whether or not
+    /// the lock was contended, never waiting. Exposed for ``FileStoreLockAsync``, which polls
+    /// this one call at a time rather than ever running a whole wait loop on its shared queue.
+    static func attemptLock(_ fd: Int32) -> Bool {
+        flock(fd, LOCK_EX | LOCK_NB) == 0
+    }
+
+    /// Closes a descriptor opened by ``openLockFile(at:)`` that was never turned into a
+    /// ``FileStoreLock`` — the timeout-abandoned case. Exposed for the same reason as
+    /// ``attemptLock(_:)``.
+    static func closeDescriptor(_ fd: Int32) {
+        close(fd)
     }
 
     /// Blocks until the lock at `path` is acquired.
@@ -87,6 +101,13 @@ public final class FileStoreLock {
         }
         close(fd)
         throw .lockUnavailable(path)
+    }
+
+    /// Wraps a descriptor ``FileStoreLockAsync`` has already locked itself, one non-blocking
+    /// `flock` attempt at a time. Not public: a caller outside this module acquires through one
+    /// of the two throwing initializers above, which open and lock the descriptor together.
+    init(lockedDescriptor fd: Int32) {
+        descriptor = fd
     }
 
     /// Releases the lock. Safe to call more than once, or not at all — `deinit` is the backstop.

@@ -9,8 +9,10 @@ import Foundation
 /// wait indefinitely does so explicitly, by passing a timeout long enough to amount to the same
 /// thing, not by getting it as the default.
 ///
-/// Acquires and releases on the same dedicated serial queue `SecureFileStoreAsync` uses, bridged
-/// with a checked continuation.
+/// Acquiring visits the same dedicated serial queue `SecureFileStoreAsync` uses, but only for one
+/// non-blocking syscall at a time (see `acquire`, below) — never for the wait itself, which would
+/// starve any other `SecureFileStoreAsync` work queued behind it, including a lock holder's own.
+/// Releasing never visits the queue at all.
 public actor FileStoreLockAsync {
     private var lock: FileStoreLock?
 
@@ -30,24 +32,42 @@ public actor FileStoreLockAsync {
         held.release()
     }
 
+    /// Acquires the lock at `path` within `timeout` without ever holding
+    /// `SecureFileStoreAsync.queue` for longer than one syscall.
+    ///
+    /// The first version of this ran `FileStoreLock.init(path:timeout:)`'s entire
+    /// poll-and-`Thread.sleep` loop as a single `queue.async` block. That queue is the same one
+    /// every `SecureFileStoreAsync` call runs on — including a lock *holder's* own `replace` or
+    /// `read` — so a waiter's whole wait monopolized it and starved the holder's I/O: the very
+    /// thing the holder needed to run before it could reach its own `release()`. Found by
+    /// SwiftAccessKit migrating `FileMembershipStore` (two tasks each locking, writing, and
+    /// releasing against one file; the second task's wait outlasted the first task's write, and
+    /// with more contending instances it compounded into every one of them failing).
+    ///
+    /// Fixed by making each queue visit exactly one non-blocking syscall (`open`,
+    /// `flock(..., LOCK_NB)`, or `close`) and moving the actual wait to `Task.sleep`, which
+    /// suspends this task without occupying the queue — or any thread — at all.
     private static func acquire(path: String, timeout: Duration) async throws(FileStoreError) -> FileStoreLock {
-        do {
-            // Result(catching:) + resume(with:), not a do/catch that re-throws what it caught
-            // unchanged: there is nothing here for a catch block to log, because nothing is
-            // actually recovered from or remapped on this path.
-            return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<FileStoreLock, Error>) in
-                SecureFileStoreAsync.queue.async {
-                    continuation.resume(with: Result { try FileStoreLock(path: path, timeout: timeout) })
-                }
+        let fd = try await SecureFileStoreAsync.run { () throws(FileStoreError) in try FileStoreLock.openLockFile(at: path) }
+        let clock = ContinuousClock()
+        let deadline = clock.now.advanced(by: timeout)
+        // Same defensive backstop as FileStoreLock.init(path:timeout:)'s own loop, at the same
+        // 10ms interval (coding guidelines: every loop needs a maximum iteration count).
+        let maximumPolls = 1_000_000
+        for _ in 0..<maximumPolls {
+            let acquired = try await SecureFileStoreAsync.run { () throws(FileStoreError) in FileStoreLock.attemptLock(fd) }
+            if acquired {
+                return FileStoreLock(lockedDescriptor: fd)
             }
-        } catch let error as FileStoreError {
-            throw error
-        } catch {
-            // FileStoreLock's own initializer only ever throws FileStoreError; reaching this
-            // branch would mean something unexpected escaped it, which is worth a log, not a
-            // silent remap.
-            Diagnostics.logger.warning("FileStoreLockAsync.acquire: unexpected non-FileStoreError thrown", error: error)
-            throw .lockUnavailable(path)
+            guard clock.now < deadline else {
+                try await SecureFileStoreAsync.run { () throws(FileStoreError) in FileStoreLock.closeDescriptor(fd) }
+                throw .lockUnavailable(path)
+            }
+            // Cancellation is ignored here, matching init(path:timeout:)'s own documented
+            // contract: the bounded wait is time-bounded, not cancellable.
+            try? await Task.sleep(for: .milliseconds(10))
         }
+        try await SecureFileStoreAsync.run { () throws(FileStoreError) in FileStoreLock.closeDescriptor(fd) }
+        throw .lockUnavailable(path)
     }
 }
