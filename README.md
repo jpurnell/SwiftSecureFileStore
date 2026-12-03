@@ -4,19 +4,21 @@ Low-level, domain-free file-storage mechanics (cross-process lock, atomic whole-
 replace, strict ownership/permission checks) shared by every secure local file store in
 the portfolio, instead of each one reimplementing it independently.
 
-**Status:** Phase A built: `SecureFileStore`, `FileStoreLock`, and their async-safe
-counterparts (`SecureFileStoreAsync`, `FileStoreLockAsync`) exist, are tested against
-fixtures mimicking every known consumer's real on-disk shape, and have cleared
-SwiftAccessKit's review as well as the owner's. See
-`project/plans/proposals/SwiftSecureFileStore.md` for the design, including why four
-implementations existed and what a side-by-side comparison of them found.
-
-**Phase B (migrating one consumer at a time) is now underway.** `SwiftIdentity`'s
-`SecureIdentityFiles`, `SwiftAccessKit`'s `FileSupport`/`FileLock`, SwiftMCPServer's
-`KeyFileImporter` (the one-time 7.x→8.x key-file import path — its steady-state key store
-moved to SQLite in 8.0.0 and is out of this package's scope), and FleetWatch's `StateFiles`
-each keep their own existing tests passing unchanged as they migrate, per the proposal's
-section 3 order.
+**Status: 1.0.0, shipped.** Phase A built `SecureFileStore`, `FileStoreLock`, and their
+async-safe counterparts (`SecureFileStoreAsync`, `FileStoreLockAsync`), tested against
+fixtures mimicking every known consumer's real on-disk shape and cleared by SwiftAccessKit's
+review as well as the owner's. Phase B — migrating one consumer at a time — is now complete:
+`SwiftIdentity`'s `SecureIdentityFiles` (0.13.0), `SwiftAccessKit`'s
+`FileSupport`/`FileLock`/`Snapshots.swift` (0.17.0), SwiftMCPServer's `KeyFileImporter`
+(8.0.1, the one-time 7.x→8.x key-file import path — its steady-state key store moved to
+SQLite in 8.0.0 and is out of this package's scope), and FleetWatch's `StateFiles` (1.3.1,
+deployed 2026-12-03 to every enrolled Mac) have all migrated, each keeping its own existing
+tests passing unchanged. A fifth, hypothetical consumer (`AccessSessions` in SwiftAccessHost)
+was considered and explicitly declined, not deferred — see
+`project/plans/proposals/SwiftSecureFileStore.md` section 3 for why its in-memory,
+restart-clears-everything behavior is a property of that actor, not a gap this package
+should close. No API changed to reach 1.0.0; this release is a stability declaration over
+0.1.1, not a design change.
 
 **Platforms:** macOS 14, iOS 17, visionOS 1 — extended from macOS-only to match
 SwiftIdentity's floor, since `SecureIdentityFiles` ships inside a target SwiftIdentity

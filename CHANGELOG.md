@@ -2,6 +2,23 @@
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-03
+
+**Phase B is complete; no API change.** This release declares stability, not new behavior: all four
+real-world migrations the design proposal scheduled have shipped and stayed green on their own
+existing test suites —
+
+- `SecureIdentityFiles` (SwiftIdentity 0.13.0)
+- `FileSupport`/`FileLock`/`Snapshots.swift` (SwiftAccessKit 0.17.0)
+- `KeyFileImporter` (SwiftMCPServer 8.0.1 — the one-time 7.x→8.x key-file import path)
+- `StateFiles` (FleetWatch 1.3.1, deployed the same day to every enrolled Mac)
+
+The proposal's one hypothetical fifth consumer, `AccessDaemonCore.AccessSessions` (SwiftAccessHost),
+is explicitly declined rather than left open: its in-memory, restart-clears-every-session behavior
+is a documented and tested property of an administrative session, not a persistence gap — see the
+proposal's section 3. With four real migrations shipped and the one open question settled, nothing
+remains against the design this package set out to satisfy.
+
 ## [0.1.1] - 2026-12-02
 
 ### Fixed — FileStoreLockAsync's waiter could starve the holder it was waiting on
