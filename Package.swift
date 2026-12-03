@@ -8,11 +8,13 @@ import PackageDescription
 
 let package = Package(
     name: "SwiftSecureFileStore",
-    // The floor of this package's first intended consumers (macOS 14 services). No iOS/visionOS
-    // entry: every reference implementation this package replaces runs server- or agent-side,
-    // not sandboxed — see project/plans/proposals/SwiftSecureFileStore.md, section 2.
+    // macOS 14 for the first consumers (server/agent-side). iOS 17 and visionOS 1 added for
+    // Phase B's SwiftIdentity migration, matching SwiftIdentity's own floor — its SecureIdentityFiles
+    // ships inside the one target SwiftIdentity builds for all three platforms, sandboxed or not.
     platforms: [
         .macOS(.v14),
+        .iOS(.v17),
+        .visionOS(.v1),
     ],
     products: [
         .library(

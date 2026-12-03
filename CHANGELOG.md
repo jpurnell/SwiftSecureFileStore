@@ -2,6 +2,21 @@
 
 ## [Unreleased]
 
+### Changed — platforms extended to iOS 17 and visionOS 1
+
+Phase B's first migration (`SecureIdentityFiles` in SwiftIdentity) ships inside a target
+SwiftIdentity builds for macOS, iOS, and visionOS alike — there is no macOS-only module
+boundary around it. `SwiftSecureFileStore` had declared macOS 14 only, on the premise that no
+sandboxed consumer existed yet; that premise no longer holds, so the floor is now
+`.macOS(.v14), .iOS(.v17), .visionOS(.v1)`, matching SwiftIdentity's own declared platforms.
+
+Verified, not assumed: the full 41-test suite passed unchanged on a real iOS 27.3 simulator
+(iPhone 18 Pro) under its app sandbox — `flock`, `F_FULLFSYNC` (succeeding, not falling back),
+the atomic rename, and the containing-directory `fsync` all behave the same as on macOS. The
+package also builds clean for visionOS (no local simulator runtime to run tests on, same
+target family and toolchain as iOS). No source change was needed; this is a manifest-only
+change plus the verification that justified it.
+
 ### Added — Phase A: `SecureFileStore`, `FileStoreLock`, and their async-safe counterparts
 
 The file-mechanics layer `project/plans/proposals/SwiftSecureFileStore.md` (fourth revision)

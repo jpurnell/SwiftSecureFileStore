@@ -11,12 +11,17 @@ SwiftAccessKit's review as well as the owner's. See
 `project/plans/proposals/SwiftSecureFileStore.md` for the design, including why four
 implementations existed and what a side-by-side comparison of them found.
 
-**No existing consumer is migrated yet.** `SwiftIdentity`'s `SecureIdentityFiles`,
-`SwiftAccessKit`'s `FileSupport`/`FileLock`, SwiftMCPServer's `KeyFileImporter` (the
-one-time 7.x→8.x key-file import path — its steady-state key store moved to SQLite in
-8.0.0 and is out of this package's scope), and FleetWatch's `StateFiles` all keep their
-current internals untouched. That migration is Phase B, deliberately unscheduled by the
-proposal.
+**Phase B (migrating one consumer at a time) is now underway.** `SwiftIdentity`'s
+`SecureIdentityFiles`, `SwiftAccessKit`'s `FileSupport`/`FileLock`, SwiftMCPServer's
+`KeyFileImporter` (the one-time 7.x→8.x key-file import path — its steady-state key store
+moved to SQLite in 8.0.0 and is out of this package's scope), and FleetWatch's `StateFiles`
+each keep their own existing tests passing unchanged as they migrate, per the proposal's
+section 3 order.
+
+**Platforms:** macOS 14, iOS 17, visionOS 1 — extended from macOS-only to match
+SwiftIdentity's floor, since `SecureIdentityFiles` ships inside a target SwiftIdentity
+builds for all three. Verified by running the full test suite on a real iOS simulator
+under its app sandbox, not just by compiling for it.
 
 ## Usage
 
