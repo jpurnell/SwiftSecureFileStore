@@ -43,4 +43,15 @@ enum Support {
     static func read(_ path: String) throws -> String {
         try String(contentsOfFile: path, encoding: .utf8)
     }
+
+    /// A deterministic chunk that differs by index, so a large file can be checked chunk by chunk
+    /// without holding a copy of it: a misplaced, repeated or missing chunk shows. The chunk's
+    /// index, big-endian, opens it; the rest is a fill byte derived from the index. Built with
+    /// `Data(repeating:)` rather than byte by byte, so 64 MiB stays fast in a debug build.
+    static func pattern(chunk index: Int, size: Int) -> Data {
+        var data = Data(repeating: UInt8(truncatingIfNeeded: index % 251), count: size)
+        let stamp = Data((0..<8).map { UInt8(truncatingIfNeeded: UInt64(index) >> (56 - 8 * $0)) })
+        data.replaceSubrange(0..<min(8, size), with: stamp.prefix(min(8, size)))
+        return data
+    }
 }

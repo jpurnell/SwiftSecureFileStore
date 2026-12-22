@@ -1,6 +1,6 @@
 # Design Proposal: streamed read and replace (SwiftSecureFileStore 1.2.0)
 
-**Status:** Proposed, 2026-12-22. Not approved.
+**Status:** **Approved**, 2026-12-22 (owner: "handles are better yes, let's avoid size limits right now, we don't know enough to pick a number").
 **Asked for by:** SwiftSealedStore design revision 4 (approved 2026-12-22), Sections 4.3 and 9: large files are sealed and opened a segment at a time, so the file layer must read and replace a file without holding it in memory. First consumers: SwiftSealedStore's `SealedFile` streams, then VaultMCP's restricted tier through it.
 **Reads with:** `SwiftSecureFileStore.md` (the 1.0.0 design: sections 4 and 11 on `read`, `replace`, durability and testing seams); `../../SwiftSealedStore/project/plans/upcoming/SealedStore.md`.
 **Estimate:** about 1 agent-day including the five Apple simulators and Linux (UNVERIFIED guess).
@@ -127,8 +127,8 @@ No new ADR: this extends the 1.0.0 decisions (descriptor-based checks, atomic re
 
 ## 16. Open Questions
 
-1. Approve the handle API (Section 4) over closure-scoped calls.
-2. `openForReading`'s `maxSize` optional with no default cap (streamed reads are memory-bounded) — or keep the 16 MiB default as a safety net that callers raise?
+1. Handles over closure-scoped calls: **yes** (owner, 2026-12-22).
+2. `openForReading`'s `maxSize`: **optional, no default cap** (owner, 2026-12-22: "we don't know enough to pick a number"). A caller may pass one.
 
 ## 17. Documentation Strategy
 
