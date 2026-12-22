@@ -1,5 +1,7 @@
 # Design Proposal: SwiftSealedStore, shared at-rest encryption
 
+**MOVED 2026-12-22:** the live copy is `SwiftSealedStore/project/plans/proposals/SealedStore.md`; this copy is frozen at the commit that created the sibling package.
+
 **Status:** Proposed, revision 3, 2026-12-22. Not approved. Revision 1 placed this inside SwiftSecureFileStore; the owner's answers of 2026-12-21 changed it (Section 15 records them): **a sibling package** `SwiftSealedStore`, **key IDs are fingerprints**, **a derived key per seal**, swift-crypto accepted, **SwiftIdentity has no deployed sealed blobs**, and **tvOS, watchOS and visionOS are in scope**. Revision 3 (2026-12-22): the context is a **typed `SealingContext`** (owner: "why not do the typed version now?"), and the tvOS and watchOS suites have been run (Section 3). This file lives in SwiftSecureFileStore's proposals folder because the new package does not exist yet; it moves into `SwiftSealedStore/project/plans/proposals/` when that is scaffolded.
 **Written by:** the session managing the 12-21 releases. Claims about the four existing implementations are from reading their source on 2026-12-21; UNVERIFIED marks the rest.
 **Reads with:** `development-guidelines-project/plans/proposals/PostQuantumMigration.md` (the "Rules" list, rules 1, 2, 4, 5; the symmetric-key table); `project/plans/proposals/SwiftSecureFileStore.md` (the 1.0.0 file-mechanics design); stack-map gap `seal` (#15), capability `sealed-store`.
