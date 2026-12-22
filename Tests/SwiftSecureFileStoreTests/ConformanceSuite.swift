@@ -35,6 +35,46 @@ struct ConformanceSuite {
         #expect(SecureFileStore.stamp(of: path) != stamped, "\(name): a replace is a new file, even with identical content")
     }
 
+    @Test(
+        "Streamed replace and read give the same bytes, mode and new inode as the whole-file calls, for every shape",
+        arguments: [
+            (IdentityShapedFixtures.name, IdentityShapedFixtures.sample()),
+            (MembershipShapedFixtures.name, MembershipShapedFixtures.sample()),
+            (APIKeyShapedFixtures.name, APIKeyShapedFixtures.keys()),
+            (StateFileShapedFixtures.name, StateFileShapedFixtures.state()),
+        ]
+    )
+    func streamedRoundTripAcrossShapes(name: String, data: Data) throws {
+        let dir = try Support.directory()
+        defer { Support.remove(dir) }
+        let path = dir + "/data"
+        try SecureFileStore.replace(path, with: Data("previous".utf8))
+        let stamped = try #require(SecureFileStore.stamp(of: path), "\(name)")
+        // Odd-sized chunks, so chunk boundaries fall inside the fixture's structure.
+        let replace = try SecureFileStore.beginReplace(path)
+        var offset = 0
+        while offset < data.count {
+            let end = min(offset + 7, data.count)
+            try replace.write(data.subdata(in: offset..<end))
+            offset = end
+        }
+        try replace.commit()
+        try SecureFileStore.requireFile(path)
+        #expect(Support.mode(of: path) == 0o600, "\(name): owner-only from creation")
+        #expect(SecureFileStore.stamp(of: path) != stamped, "\(name): a streamed replace is a new file")
+        #expect(try SecureFileStore.read(path) == data, "\(name): whole-file read sees the streamed bytes")
+        let reader = try SecureFileStore.openForReading(path)
+        defer { reader.close() }
+        #expect(reader.size == Int64(data.count), "\(name)")
+        var streamed = Data()
+        for _ in 0...(data.count / 5 + 1) {
+            let chunk = try reader.read(upToCount: 5)
+            if chunk.isEmpty { break }
+            streamed.append(chunk)
+        }
+        #expect(streamed == data, "\(name): streamed read sees the same bytes")
+    }
+
     @Test("A refused replace onto a permissive file leaves it byte-for-byte untouched, for every shape", arguments: [
         IdentityShapedFixtures.sample(), MembershipShapedFixtures.sample(), APIKeyShapedFixtures.keys(), StateFileShapedFixtures.ticket(),
     ])
