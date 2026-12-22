@@ -155,19 +155,23 @@ struct AtomicReplaceTests {
 
     // MARK: - Durability: the platform-specific sync call is reached, and Darwin's fallback fires
 
-    @Test("durableSync calls the full-fsync path, and on success does not fall back")
+    @Test("durableSync calls the platform's sync path, and on success does not fall back")
     func durableSyncSuccess() throws {
         var fullCalled = false
         var plainCalled = false
         #if canImport(Darwin)
         let ok = SecureFileStore.durableSync(0, fullFsync: { _ in fullCalled = true; return 0 }, fsync: { _ in plainCalled = true; return 0 })
-        #else
-        let ok = SecureFileStore.durableSync(0, fsync: { _ in plainCalled = true; return 0 })
-        fullCalled = true // not applicable on this platform; keep the assertion below meaningful
-        #endif
         #expect(ok)
         #expect(fullCalled)
         #expect(!plainCalled)
+        #else
+        // On Linux plain `fsync` is the whole durability promise, so it is the call that must be reached.
+        // Until 2026-12-21 this branch asserted `!plainCalled` and failed on every Linux run.
+        let ok = SecureFileStore.durableSync(0, fsync: { _ in plainCalled = true; return 0 })
+        #expect(ok)
+        #expect(plainCalled)
+        #expect(!fullCalled)
+        #endif
     }
 
     #if canImport(Darwin)
