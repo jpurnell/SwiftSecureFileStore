@@ -20,10 +20,10 @@ restart-clears-everything behavior is a property of that actor, not a gap this p
 should close. No API changed to reach 1.0.0; this release is a stability declaration over
 0.1.1, not a design change.
 
-**Platforms:** macOS 14, iOS 17, visionOS 1 — extended from macOS-only to match
-SwiftIdentity's floor, since `SecureIdentityFiles` ships inside a target SwiftIdentity
-builds for all three. Verified by running the full test suite on a real iOS simulator
-under its app sandbox, not just by compiling for it.
+**Platforms:** macOS 14, iOS 17, tvOS 17, watchOS 10, visionOS 1, and Linux. The full suite
+runs on the iOS, tvOS, watchOS and visionOS simulators (iOS under its app sandbox) and on
+Linux (Starscream, Swift 6.4.3); it is not only compiled for them. macOS, iOS and visionOS
+were declared first (to match SwiftIdentity's floor); tvOS and watchOS in 1.1.0.
 
 ## Usage
 

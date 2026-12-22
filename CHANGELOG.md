@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-22
+
+**Platforms extended to tvOS 17 and watchOS 10; no API change.** The package already compiled for
+both, but could not be depended on from a package that declares them. The full test suite (42 tests)
+now runs and passes on the tvOS 27.2 and watchOS 27.2 simulators, and on the visionOS simulator
+(the 2026-12 note that visionOS had "no local simulator runtime" is closed). macOS passes 42, and
+Linux (Starscream, Swift 6.4.3) passes 40: the suite's two Darwin-only tests do not run there.
+The platforms are `macOS 14, iOS 17, tvOS 17, watchOS 10, visionOS 1`, plus Linux.
+
+### Fixed — a test that failed on every Linux run
+
+`durableSyncSuccess`'s non-Darwin branch asserted that plain `fsync` was not called, but on Linux
+`fsync` is the whole durability promise (there is no `F_FULLFSYNC`). The library was right and the
+test was wrong; it had never been run on Linux, so 1.0.0 carried no Linux result. The test now
+expects `fsync` to be called there. No library source changed.
+
 ## [1.0.0] - 2026-12-03
 
 **Phase B is complete; no API change.** This release declares stability, not new behavior: all four
