@@ -26,6 +26,17 @@ and one at a time (Phase B, not scheduled by this proposal).
 - ``FileStamp``
 - ``FileStoreError``
 
+### Streaming
+
+Read or replace a file of any size in bounded memory, with the same guarantees as
+``SecureFileStore/read(_:maxSize:)`` and ``SecureFileStore/replace(_:with:)``: checks on
+the descriptor that is read, and a replacement that readers see all at once or not at
+all. Start one with ``SecureFileStore/openForReading(_:maxSize:)`` or
+``SecureFileStore/beginReplace(_:)``. Both handles are synchronous and single-owner.
+
+- ``StreamedRead``
+- ``StreamedReplace``
+
 ### The async-safe wrapper
 
 Use this from any actor-isolated caller — an `await` here never blocks the

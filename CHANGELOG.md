@@ -2,6 +2,38 @@
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-22
+
+**Streamed read and replace; additive, no existing API or error case changes.** Asked for by
+SwiftSealedStore design revision 4, which seals large files in 64 KiB segments and must neither hold
+a whole file in memory nor reimplement this package's file rules. Design:
+`project/plans/upcoming/StreamedIO.md` (approved 2026-12-22: handles over closures, no default size
+cap for streamed reads).
+
+### Added
+
+- **`SecureFileStore.beginReplace(_:)` → `StreamedReplace`** (`write(_:)`, `commit()`, `abandon()`):
+  `replace(_:with:)`'s guarantees a chunk at a time. The temporary file is opened 0600 by `open(2)`
+  itself with `O_EXCL | O_NOFOLLOW | O_CLOEXEC`, a collision or planted link at its name is retried
+  with a fresh suffix (five attempts), and `commit()` is the same full sync, rename and directory
+  sync. Nothing at the target changes before `commit()`. A failed write or sync abandons the
+  replacement; use after `commit()` or `abandon()` throws `writeFailed`; a handle dropped without
+  `commit()` removes its temporary file and never renames.
+- **`SecureFileStore.openForReading(_:maxSize:)` → `StreamedRead`** (`size`, `read(upToCount:)`,
+  `close()`): `read(_:maxSize:)`'s checks on the same descriptor (`O_NOFOLLOW | O_NONBLOCK |
+  O_CLOEXEC`, then `fstat`: a regular file, this user's, no group or other bits), then reads of at
+  most the requested count. `maxSize` is optional with no default: memory is bounded by the chunk,
+  not the file. A reader opened before a replace keeps reading the old file to its end.
+- Both handles are synchronous and single-owner (not `Sendable`); there are no
+  `SecureFileStoreAsync` variants in this release.
+
+### Tests
+
+30 new: 16 for streamed replace, 13 for streamed read (including a 64 MiB round trip in 64 KiB
+chunks), and a conformance test running both over every consumer-shaped fixture. macOS passes 72;
+Linux (Starscream, Swift 6.4.3) passes 70 (the two Darwin-only tests do not run there);
+and the iOS, tvOS, watchOS and visionOS 27.2 simulators each pass 72.
+
 ## [1.1.0] - 2026-12-22
 
 **Platforms extended to tvOS 17 and watchOS 10; no API change.** The package already compiled for

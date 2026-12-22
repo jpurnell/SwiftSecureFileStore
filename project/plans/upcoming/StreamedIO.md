@@ -1,6 +1,6 @@
 # Design Proposal: streamed read and replace (SwiftSecureFileStore 1.2.0)
 
-**Status:** **Approved**, 2026-12-22 (owner: "handles are better yes, let's avoid size limits right now, we don't know enough to pick a number").
+**Status:** **Shipped in 1.2.0**, 2026-12-22 (macOS and the four Apple simulators 72/72; Linux on Starscream 70/70). Approved 2026-12-22 (owner: "handles are better yes, let's avoid size limits right now, we don't know enough to pick a number").
 **Asked for by:** SwiftSealedStore design revision 4 (approved 2026-12-22), Sections 4.3 and 9: large files are sealed and opened a segment at a time, so the file layer must read and replace a file without holding it in memory. First consumers: SwiftSealedStore's `SealedFile` streams, then VaultMCP's restricted tier through it.
 **Reads with:** `SwiftSecureFileStore.md` (the 1.0.0 design: sections 4 and 11 on `read`, `replace`, durability and testing seams); `../../SwiftSealedStore/project/plans/upcoming/SealedStore.md`.
 **Estimate:** about 1 agent-day including the five Apple simulators and Linux (UNVERIFIED guess).
